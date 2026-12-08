@@ -168,6 +168,15 @@ td.n,th.n{text-align:end}
 .modal .box{background:var(--surface);border-radius:18px;padding:20px;max-width:380px;width:100%;display:flex;flex-direction:column;gap:14px;box-shadow:var(--shadow)}
 .phone{direction:ltr;unicode-bidi:embed;user-select:all}
 .date-g{font-size:12px;color:var(--muted)}
+.phs{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px}
+.ph{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;background:var(--sunk);border:1px solid var(--line);max-width:100%}
+.ph img{width:100%;height:100%;object-fit:cover;display:block;cursor:zoom-in}
+.ph .x{position:absolute;top:4px;left:4px;width:28px;height:28px;border-radius:50%;border:0;background:rgba(0,0,0,.65);color:#fff;font-weight:800;font-size:17px;line-height:1;cursor:pointer}
+.ph-add{aspect-ratio:1;border:1.5px dashed var(--accent);border-radius:10px;background:var(--surface);color:var(--accent);font-weight:700;font-size:13px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer;max-width:100%}
+.ph-add svg{width:24px;height:24px}
+.viewer{position:fixed;inset:0;z-index:95;background:#000;display:flex;align-items:center;justify-content:center;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
+.viewer img{max-width:100%;max-height:100%;object-fit:contain}
+.vclose{position:absolute;top:calc(12px + env(safe-area-inset-top,0px));right:max(12px,env(safe-area-inset-right,0px));width:44px;height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.2);color:#fff;font-size:20px;cursor:pointer}
 @media (prefers-reduced-motion:no-preference){.ov{animation:slide .18s ease-out}@keyframes slide{from{transform:translateY(14px);opacity:.6}to{transform:none;opacity:1}}}
 @media (max-width:360px){.dp{grid-template-columns:62px 1fr 80px}.dp .link{grid-column:1/-1;justify-self:start}}
 </style>
@@ -287,10 +296,32 @@ async function put(c,obj){
   else lsSave();
 }
 async function del(c,id){
+  const gone=S[c].find(x=>x.id===id);
   S[c]=S[c].filter(x=>x.id!==id);schedule();
   if(mode==="db"){try{await base.collection(c).doc(id).delete()}catch(e){toast("پاک نشد. دوباره امتحان کن.",true);throw e}}
   else lsSave();
+  ((gone&&gone.photos)||[]).forEach(p=>phDel(p).catch(()=>{}));
 }
+
+/* ---------- photos (IndexedDB) ---------- */
+const PHC=new Map();let idbP=null;
+function idb(){return idbP||(idbP=new Promise((res,rej)=>{const r=indexedDB.open("visitor-photos",1);r.onupgradeneeded=()=>r.result.createObjectStore("p");r.onsuccess=()=>res(r.result);r.onerror=()=>{idbP=null;rej(r.error)}}))}
+function idbTx(mode,fn){return idb().then(d=>new Promise((res,rej)=>{const t=d.transaction("p",mode);const st=t.objectStore("p");const r=fn(st);t.oncomplete=()=>res(r&&r.result);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)}))}
+const phPut=(id,v)=>idbTx("readwrite",s=>{s.put(v,id)}).then(()=>{PHC.set(id,v)});
+const phGet=id=>idbTx("readonly",s=>s.get(id));
+const phDel=id=>{PHC.delete(id);return idbTx("readwrite",s=>{s.delete(id)})};
+const phClear=()=>{PHC.clear();return idbTx("readwrite",s=>{s.clear()})};
+async function phAll(){const keys=await idbTx("readonly",s=>s.getAllKeys());const vals=await idbTx("readonly",s=>s.getAll());const o={};(keys||[]).forEach((k,i)=>o[k]=vals[i]);return o}
+function hydrate(root){if(!root)return;root.querySelectorAll("img[data-ph]").forEach(async im=>{if(im.dataset.done)return;im.dataset.done="1";const id=im.dataset.ph;let u=PHC.get(id);if(!u){try{u=await phGet(id)}catch(e){}if(u)PHC.set(id,u)}if(u)im.src=u;else im.alt="عکس پیدا نشد"})}
+function compressImg(file){return new Promise((res,rej)=>{const url=URL.createObjectURL(file);const img=new Image();img.onload=()=>{const M=1400;let w=img.naturalWidth,h=img.naturalHeight;const s=Math.min(1,M/Math.max(w,h));w=Math.round(w*s);h=Math.round(h*s);const c=document.createElement("canvas");c.width=w;c.height=h;c.getContext("2d").drawImage(img,0,0,w,h);URL.revokeObjectURL(url);res(c.toDataURL("image/jpeg",.72))};img.onerror=()=>{URL.revokeObjectURL(url);rej(new Error("bad image"))};img.src=url})}
+const thumb=(id,rm)=>`<div class="ph"><img data-ph="${esc(id)}" alt="عکس" data-act="ph-view" data-id="${esc(id)}">${rm?`<button type="button" class="x" data-act="ph-rm" data-id="${esc(id)}" aria-label="حذف عکس">×</button>`:""}</div>`;
+const phPill=r=>{const n=((r&&r.photos)||[]).length;return n?`<span class="pill">عکس ${faNum(n)}</span>`:""};
+function phInit(p,rec){if(!p.ph)p.ph={ids:[...((rec&&rec.photos)||[])],added:[],removed:[]}}
+const phThumbs=p=>p.ph.ids.map(id=>thumb(id,true)).join("")+`<button type="button" class="ph-add" data-act="ph-add">${ic("plus")}عکس</button>`;
+const photoBlock=p=>`<div class="f"><span class="lbl">عکس فاکتور، رسید یا جنس</span><div class="phs" id="phs">${phThumbs(p)}</div><input type="file" id="ph-in" accept="image/*" multiple hidden><span class="hint">از دوربین یا گالری. روی هر عکس بزنی بزرگ می‌شه.</span></div>`;
+function phCommit(o){o.saved=true;const ph=o.params.ph;if(!ph)return;ph.removed.forEach(id=>{if(!ph.ids.includes(id))phDel(id).catch(()=>{})})}
+function phAbandon(o){if(o&&o.params&&o.params.ph&&!o.saved)o.params.ph.added.forEach(id=>phDel(id).catch(()=>{}))}
+function viewer(id){const m=document.createElement("div");m.className="viewer";m.innerHTML=`<img data-ph="${esc(id)}" alt="عکس"><button class="vclose" aria-label="بستن">✕</button>`;document.body.appendChild(m);hydrate(m);m.addEventListener("click",()=>m.remove())}
 
 /* ---------- accounting ---------- */
 const cust=id=>S.customers.find(c=>c.id===id);
@@ -352,7 +383,7 @@ function renderAll(){
   const aid=a&&a.id&&main.contains(a)?a.id:null;let sel=null;try{sel=aid?a.selectionStart:null}catch(e){}
   main.innerHTML=ready?VIEWS[tab]():`<div class="empty">در حال باز کردن دفترت…</div>`;
   if(aid){const n=document.getElementById(aid);if(n){n.focus();try{if(sel!=null)n.setSelectionRange(sel,sel)}catch(e){}}}
-  renderNav();
+  renderNav();hydrate($("#main"));
   stack.forEach(o=>{if(o.live)drawOv(o)});
 }
 function renderNav(){
@@ -440,7 +471,7 @@ VIEWS.sales=()=>{
   let cur="",out="";
   L.forEach(s=>{if(s.date!==cur){if(cur)out+="</div>";cur=s.date;out+=`<div class="lbl" style="margin-top:6px">${jFull(s.date)}</div><div class="list">`}
     const c=cust(s.cid)||{shop:"مشتری حذف‌شده"};const rem=s.total-s.paid;
-    out+=`<button class="item" data-act="sale" data-id="${s.id}"><div class="im"><div class="t">${esc(c.shop)}</div><div class="s">${esc(linesText(s))}</div></div><div class="side"><span class="amt">${money(s.total)}</span>${Math.round(rem)>0?`<span class="pill bad">مانده ${money(rem)}</span>`:`<span class="pill ${s.ptype==="credit"?"warn":"acc"}">${PT[s.ptype]||""}</span>`}</div></button>`});
+    out+=`<button class="item" data-act="sale" data-id="${s.id}"><div class="im"><div class="t">${esc(c.shop)}</div><div class="s">${esc(linesText(s))}</div></div><div class="side"><span class="amt">${money(s.total)}</span>${phPill(s)}${Math.round(rem)>0?`<span class="pill bad">مانده ${money(rem)}</span>`:`<span class="pill ${s.ptype==="credit"?"warn":"acc"}">${PT[s.ptype]||""}</span>`}</div></button>`});
   if(cur)out+="</div>";
   return h+out+`</section>`;
 };
@@ -457,8 +488,8 @@ VIEWS.products=()=>{
     <div class="actions"><button class="btn" data-act="new-buy">${ic("plus")}خرید / برداشت</button><button class="btn ghost" data-act="new-shoppay">${ic("cash")}پرداخت به مغازه</button></div>`;
     const L=[...S.purchases.map(p=>({...p,_k:"buy"})),...S.shoppay.map(p=>({...p,_k:"pay"}))].sort(byDate).reverse();
     if(!L.length)return h+`<div class="empty">هر بار که از مغازه جنس برداشتی یا خریدی، اینجا ثبتش کن تا سودت دقیق حساب بشه.</div></section>`;
-    h+=`<div class="list">${L.map(p=>p._k==="buy"?`<button class="item" data-act="buy" data-id="${p.id}"><div class="im"><div class="t">${qtyF(p.qty)} ${esc((prod(p.pid)||{}).unit||"")} ${esc((prod(p.pid)||{name:"کالای حذف‌شده"}).name)}</div><div class="s">${jStr(p.date)} · فی ${money(p.cost)} · ${esc(p.source||"")}</div></div><div class="side"><span class="amt">${money(p.total)}</span>${Math.round(p.total-(p.paid||0))>0?`<span class="pill warn">پرداخت‌نشده ${money(p.total-(p.paid||0))}</span>`:`<span class="pill acc">پرداخت شد</span>`}</div></button>`
-      :`<button class="item" data-act="shoppay" data-id="${p.id}"><div class="im"><div class="t">پرداخت به مغازه</div><div class="s">${jStr(p.date)}${p.note?" · "+esc(p.note):""}</div></div><div class="side"><span class="amt pos">${money(p.amount)}</span></div></button>`).join("")}</div>`;
+    h+=`<div class="list">${L.map(p=>p._k==="buy"?`<button class="item" data-act="buy" data-id="${p.id}"><div class="im"><div class="t">${qtyF(p.qty)} ${esc((prod(p.pid)||{}).unit||"")} ${esc((prod(p.pid)||{name:"کالای حذف‌شده"}).name)}</div><div class="s">${jStr(p.date)} · فی ${money(p.cost)} · ${esc(p.source||"")}</div></div><div class="side"><span class="amt">${money(p.total)}</span>${phPill(p)}${Math.round(p.total-(p.paid||0))>0?`<span class="pill warn">پرداخت‌نشده ${money(p.total-(p.paid||0))}</span>`:`<span class="pill acc">پرداخت شد</span>`}</div></button>`
+      :`<button class="item" data-act="shoppay" data-id="${p.id}"><div class="im"><div class="t">پرداخت به مغازه</div><div class="s">${jStr(p.date)}${p.note?" · "+esc(p.note):""}</div></div><div class="side"><span class="amt pos">${money(p.amount)}</span>${phPill(p)}</div></button>`).join("")}</div>`;
   }
   return h+`</section>`;
 };
@@ -491,9 +522,9 @@ VIEWS.money=()=>{
   const bcl=Object.entries(bc).sort((a,b)=>b[1].rev-a[1].rev);
   if(bcl.length)h+=`<section><h2>بر اساس نوع مشتری</h2><div class="tbl-w"><table><thead><tr><th>نوع</th><th class="n">مشتری</th><th class="n">فروش</th><th class="n">سود</th></tr></thead><tbody>${bcl.map(([k,x])=>`<tr><td>${esc(k)}</td><td class="n">${faNum(x.ids.size)}</td><td class="n">${money(x.rev)}</td><td class="n ${x.pr<0?"neg":"pos"}">${money(x.pr)}</td></tr>`).join("")}</tbody></table></div></section>`;
   const E=S.expenses.filter(e=>inR(e.date,r)).sort(byDate).reverse();
-  h+=`<section><div class="sec-h"><h2>هزینه‌ها</h2><button class="btn sm" data-act="new-exp">${ic("plus")}هزینه</button></div>${E.length?`<div class="list">${E.map(e=>`<button class="item" data-act="exp" data-id="${e.id}"><div class="im"><div class="t">${esc(e.cat)}</div><div class="s">${jStr(e.date)}${e.note?" · "+esc(e.note):""}</div></div><div class="side"><span class="amt neg">${money(e.amount)}</span></div></button>`).join("")}</div>`:`<div class="empty">بنزین، کرایه و خرج‌های کار رو اینجا بزن تا سود خالصت درست دربیاد.</div>`}</section>`;
+  h+=`<section><div class="sec-h"><h2>هزینه‌ها</h2><button class="btn sm" data-act="new-exp">${ic("plus")}هزینه</button></div>${E.length?`<div class="list">${E.map(e=>`<button class="item" data-act="exp" data-id="${e.id}"><div class="im"><div class="t">${esc(e.cat)}</div><div class="s">${jStr(e.date)}${e.note?" · "+esc(e.note):""}</div></div><div class="side"><span class="amt neg">${money(e.amount)}</span>${phPill(e)}</div></button>`).join("")}</div>`:`<div class="empty">بنزین، کرایه و خرج‌های کار رو اینجا بزن تا سود خالصت درست دربیاد.</div>`}</section>`;
   const lb=lastBackup();
-  h+=`<section><h2>پشتیبان اطلاعات</h2><div class="note ${!lb||dayDiff(lb,TODAY())>7?"bad":""}">همه‌ی اطلاعات دفتر فقط روی همین گوشیه. اگه گوشی گم بشه یا برنامه پاک بشه، اطلاعات هم می‌ره. هفته‌ای یه بار پشتیبان بگیر و فایلش رو برای خودت تو تلگرام یا ایتا بفرست.<div class="small" style="margin-top:4px"><b>${lb?"آخرین پشتیبان: "+jStr(lb)+" ("+rel(lb)+")":"هنوز پشتیبان نگرفتی."}</b></div></div>
+  h+=`<section><h2>پشتیبان اطلاعات</h2><div class="note ${!lb||dayDiff(lb,TODAY())>7?"bad":""}">همه‌ی اطلاعات دفتر فقط روی همین گوشیه. اگه گوشی گم بشه یا برنامه پاک بشه، اطلاعات هم می‌ره. هفته‌ای یه بار پشتیبان بگیر و فایلش رو برای خودت تو تلگرام یا ایتا بفرست. عکس‌ها هم توی همین فایل هستن.<div class="small" style="margin-top:4px"><b>${lb?"آخرین پشتیبان: "+jStr(lb)+" ("+rel(lb)+")":"هنوز پشتیبان نگرفتی."}</b></div></div>
   <div class="actions"><button class="btn" data-act="backup">پشتیبان‌گیری</button><button class="btn ghost" data-act="restore">برگردوندن از پشتیبان</button></div><input type="file" id="restore-file" accept=".json,application/json,text/plain" hidden></section>`;
   h+=`<section><div class="hint">${mode==="db"?"این دفتر توی بخش خصوصی حساب خودت ذخیره می‌شه. حتی اگه لینکش رو به کسی بدی، اون آدم دفتر تو رو نمی‌بینه.":"اطلاعات دفترت فقط روی همین گوشیه و برای هیچ‌کس فرستاده نمی‌شه."}</div></section>`;
   return h;
@@ -517,9 +548,9 @@ function openOv(kind,params={},live=false){
   const el=document.createElement("div");el.className="ov";el.setAttribute("role","dialog");document.body.appendChild(el);
   const o={kind,params,el,live};stack.push(o);drawOv(o);document.body.classList.add("lock");el.scrollTop=0;
 }
-function drawOv(o){const y=o.el.scrollTop;o.el.innerHTML=OV[o.kind](o.params,o);o.el.scrollTop=y;if(o.after)o.after(o)}
-function closeOv(){const o=stack.pop();if(o)o.el.remove();if(!stack.length)document.body.classList.remove("lock");schedule()}
-function closeTo(n){while(stack.length>n){const o=stack.pop();o.el.remove()}if(!stack.length)document.body.classList.remove("lock");schedule()}
+function drawOv(o){const y=o.el.scrollTop;o.el.innerHTML=OV[o.kind](o.params,o);o.el.scrollTop=y;if(o.after)o.after(o);hydrate(o.el)}
+function closeOv(){const o=stack.pop();if(o){o.el.remove();phAbandon(o)}if(!stack.length)document.body.classList.remove("lock");schedule()}
+function closeTo(n){while(stack.length>n){const o=stack.pop();o.el.remove();phAbandon(o)}if(!stack.length)document.body.classList.remove("lock");schedule()}
 const ovHead=(title,extra="")=>`<div class="ov-h gut"><div class="wrap"><button class="iconbtn" data-act="close" aria-label="بازگشت">${ic("back")}</button><h2>${title}</h2>${extra}</div></div>`;
 const body=h=>`<div class="ov-b gut"><div class="wrap">${h}</div></div>`;
 function datePick(k,v){
@@ -574,6 +605,7 @@ OV.saleForm=(p,o)=>{
   if(!p.st){const s=p.id?S.sales.find(x=>x.id===p.id):null;
     p.st=s?{cid:s.cid,date:s.date,ptype:s.ptype||"cash",lines:s.lines.map(l=>({pid:l.pid,qty:String(l.qty),price:String(l.price)})),paid:String(s.paid),note:s.note||"",paidTouched:true}
       :{cid:p.cid||"",date:TODAY(),ptype:"cash",lines:[{pid:"",qty:"",price:""}],paid:"",note:"",paidTouched:false}}
+  phInit(p,p.id?S.sales.find(x=>x.id===p.id):null);
   const st=p.st;
   if(!S.customers.length||!S.products.length)return ovHead("فروش جدید")+body(`<div class="empty">برای ثبت فروش اول باید ${!S.products.length?"حداقل یه کالا":"حداقل یه مشتری"} داشته باشی.<button class="btn" data-act="${!S.products.length?"new-prod":"new-cust"}">${ic("plus")}${!S.products.length?"کالای جدید":"مشتری جدید"}</button></div>`);
   o.after=()=>updSale(o);
@@ -585,6 +617,7 @@ OV.saleForm=(p,o)=>{
     <button type="button" class="btn ghost" data-act="add-line">${ic("plus")}کالای دیگه</button>
     <div class="f"><label for="s-paid">الان چقدر پول گرفتی؟</label><input id="s-paid" inputmode="decimal" autocomplete="off" data-in="s-paid" value="${esc(st.paid)}" placeholder="تومان"><div class="actions"><button type="button" class="btn sm ghost" data-act="paid-all">همه‌ش رو گرفتم</button><button type="button" class="btn sm ghost" data-act="paid-none">هیچی (نسیه)</button></div></div>
     <div class="f"><label for="s-note">یادداشت</label><input id="s-note" value="${esc(st.note)}" placeholder="اختیاری"></div>
+    ${photoBlock(p)}
     <div class="sum" id="s-sum"></div>
     <div class="err" id="f-err"></div>
     <button class="btn wide" type="submit">ذخیره فروش</button>
@@ -631,8 +664,8 @@ async function saveSale(o){
   const old=o.params.id?S.sales.find(x=>x.id===o.params.id):null;
   const lines=r.lines.map(x=>{const pr=prod(x.pid);const ol=old&&(old.lines||[]).find(l=>l.pid===x.pid);const c=ol&&ol.cost?ol.cost:x.c;
     return{pid:x.pid,name:pr.name,unit:pr.unit||"",qty:x.q,price:x.pr,total:x.t,cost:c,costTotal:Math.round(x.q*c)}});
-  const rec={id:o.params.id||uid(),cid:st.cid,date:st.date,ptype:st.ptype,lines,total:lines.reduce((a,l)=>a+l.total,0),cost:lines.reduce((a,l)=>a+l.costTotal,0),paid:Math.round(r.paid),note:st.note,created:old?old.created:Date.now()};
-  try{await put("sales",rec);closeOv();toast(old?"فروش ویرایش شد":"فروش ثبت شد")}catch(e){}
+  const rec={id:o.params.id||uid(),cid:st.cid,date:st.date,ptype:st.ptype,lines,total:lines.reduce((a,l)=>a+l.total,0),cost:lines.reduce((a,l)=>a+l.costTotal,0),paid:Math.round(r.paid),note:st.note,photos:o.params.ph.ids.slice(),created:old?old.created:Date.now()};
+  try{await put("sales",rec);phCommit(o);closeOv();toast(old?"فروش ویرایش شد":"فروش ثبت شد")}catch(e){}
 }
 
 /* sale view */
@@ -642,18 +675,20 @@ OV.saleView=(p)=>{
   return ovHead("فاکتور "+esc(c.shop))+body(`<dl class="kv"><dt>مشتری</dt><dd><button class="link" data-act="cust" data-id="${s.cid}">${esc(c.shop)}</button></dd><dt>تاریخ</dt><dd>${jFull(s.date)}</dd><dt>نوع</dt><dd>${PT[s.ptype]||""}</dd>${s.note?`<dt>یادداشت</dt><dd>${esc(s.note)}</dd>`:""}</dl>
   <div class="tbl-w"><table><thead><tr><th>کالا</th><th class="n">مقدار</th><th class="n">فی</th><th class="n">جمع</th></tr></thead><tbody>${s.lines.map(l=>`<tr><td>${esc(l.name)}</td><td class="n">${qtyF(l.qty)} ${esc(l.unit)}</td><td class="n">${money(l.price)}</td><td class="n">${money(l.total)}</td></tr>`).join("")}</tbody></table></div>
   <div class="sum"><div class="r tot"><span>جمع</span><span>${money(s.total)} تومان</span></div><div class="r"><span>همون موقع گرفتی</span><span>${money(s.paid)}</span></div><div class="r"><span>مانده‌ی این فاکتور</span><span class="${s.total-s.paid>0?"neg":""}">${money(s.total-s.paid)}</span></div><div class="r"><span>قیمت خرید جنس‌ها</span><span>${money(s.cost)}</span></div><div class="r"><span>سود تو</span><span class="${s.total-s.cost<0?"neg":"pos"}">${money(s.total-s.cost)}</span></div></div>
+  ${(s.photos||[]).length?`<section><h2>عکس‌ها</h2><div class="phs">${s.photos.map(id=>thumb(id,false)).join("")}</div></section>`:""}
   <div class="actions"><button class="btn ghost" data-act="edit-sale" data-id="${s.id}">${ic("edit")}ویرایش</button><button class="btn danger" data-act="del-sale" data-id="${s.id}">${ic("trash")}حذف</button></div>`);
 };
 
 /* payment form */
 OV.payForm=(p)=>{
-  const x=p.id?S.payments.find(y=>y.id===p.id):{cid:p.cid||"",date:TODAY(),method:"cash"};
+  const x=p.id?S.payments.find(y=>y.id===p.id):{cid:p.cid||"",date:TODAY(),method:"cash"};phInit(p,x);
   return ovHead(p.id?"ویرایش دریافت":"دریافت پول از مشتری")+body(`<form data-form="pay">
     <div class="f"><label for="p-cid">از کدوم مشتری؟ *</label><select id="p-cid" data-in="p-cid"><option value="">انتخاب کن…</option>${custOptions(x.cid)}</select><span class="mh" id="p-bal">${x.cid?"بدهی فعلی: "+money(balanceOf(x.cid))+" تومان":""}</span></div>
     ${moneyField("p-amt","مبلغ *",x.amount)}
     <div class="f"><span class="lbl">چطوری داد؟</span><div class="seg" data-seg="p-m">${Object.entries(PAYM).map(([k,l])=>`<button type="button" class="${(x.method||"cash")===k?"on":""}" data-act="seg" data-v="${k}">${l}</button>`).join("")}</div></div>
     <div class="f"><span class="lbl">تاریخ</span>${datePick("p-date",x.date)}</div>
     <div class="f"><label for="p-note">یادداشت</label><input id="p-note" value="${esc(x.note)}" placeholder="مثلاً شماره چک"></div>
+    ${photoBlock(p)}
     <div class="err" id="f-err"></div><button class="btn wide" type="submit">ثبت دریافت</button>
     ${p.id?`<button class="btn danger wide" type="button" data-act="del-rec" data-c="payments" data-id="${p.id}">${ic("trash")}حذف</button>`:""}</form>`);
 };
@@ -673,7 +708,7 @@ OV.prodForm=(p)=>{
 };
 /* purchase form */
 OV.buyForm=(p)=>{
-  const x=p.id?S.purchases.find(y=>y.id===p.id):{date:TODAY(),source:"مغازه داداش"};
+  const x=p.id?S.purchases.find(y=>y.id===p.id):{date:TODAY(),source:"مغازه داداش"};phInit(p,x);
   if(!S.products.length)return ovHead("خرید از مغازه")+body(`<div class="empty">اول کالا رو تعریف کن، بعد خریدش رو ثبت کن.<button class="btn" data-act="new-prod">${ic("plus")}کالای جدید</button></div>`);
   return ovHead(p.id?"ویرایش خرید":"خرید / برداشت از مغازه")+body(`<form data-form="buy">
     <div class="f"><label for="b-pid">کالا *</label><select id="b-pid" data-in="b-pid"><option value="">انتخاب کن…</option>${[...S.products].sort((a,b)=>a.name.localeCompare(b.name,"fa")).map(y=>opt(y.id,y.name+" ("+(y.unit||"")+")",x.pid)).join("")}</select></div>
@@ -683,27 +718,30 @@ OV.buyForm=(p)=>{
     <div class="f"><label for="b-paid">چقدرش رو همین الان پرداخت کردی؟</label><input id="b-paid" inputmode="decimal" data-in="b-paid" value="${x.paid!=null?esc(x.paid):""}" placeholder="خالی = همه‌ش"><div class="actions"><button type="button" class="btn sm ghost" data-act="bpaid-all">همه‌ش رو دادم</button><button type="button" class="btn sm ghost" data-act="bpaid-none">هنوز ندادم</button></div><span class="hint">هر چی ندادی، به «بدهی تو به مغازه» اضافه می‌شه.</span></div>
     <div class="f"><span class="lbl">تاریخ</span>${datePick("b-date",x.date)}</div>
     <div class="f"><label for="b-src">از کجا؟</label><input id="b-src" value="${esc(x.source)}"></div>
+    ${photoBlock(p)}
     <div class="err" id="f-err"></div><button class="btn wide" type="submit">ثبت خرید</button>
     ${p.id?`<button class="btn danger wide" type="button" data-act="del-rec" data-c="purchases" data-id="${p.id}">${ic("trash")}حذف</button>`:""}</form>`);
 };
 function updBuy(root){const q=parseNum($("#b-qty",root).value),c=parseNum($("#b-cost",root).value);$("#b-tot",root).textContent=q>0&&c>=0?money(q*c)+" تومان":"۰"}
 OV.expForm=(p)=>{
-  const x=p.id?S.expenses.find(y=>y.id===p.id):{date:TODAY(),cat:EXPC[0]};
+  const x=p.id?S.expenses.find(y=>y.id===p.id):{date:TODAY(),cat:EXPC[0]};phInit(p,x);
   return ovHead(p.id?"ویرایش هزینه":"هزینه‌ی جدید")+body(`<form data-form="exp">
     <div class="f"><span class="lbl">بابت</span><div class="seg" data-seg="e-cat">${EXPC.map(k=>`<button type="button" class="${x.cat===k?"on":""}" data-act="seg" data-v="${k}">${k}</button>`).join("")}</div></div>
     ${moneyField("e-amt","مبلغ *",x.amount)}
     <div class="f"><span class="lbl">تاریخ</span>${datePick("e-date",x.date)}</div>
     <div class="f"><label for="e-note">یادداشت</label><input id="e-note" value="${esc(x.note)}"></div>
+    ${photoBlock(p)}
     <div class="err" id="f-err"></div><button class="btn wide" type="submit">ثبت هزینه</button>
     ${p.id?`<button class="btn danger wide" type="button" data-act="del-rec" data-c="expenses" data-id="${p.id}">${ic("trash")}حذف</button>`:""}</form>`);
 };
 OV.shopPayForm=(p)=>{
-  const x=p.id?S.shoppay.find(y=>y.id===p.id):{date:TODAY()};
+  const x=p.id?S.shoppay.find(y=>y.id===p.id):{date:TODAY()};phInit(p,x);
   return ovHead(p.id?"ویرایش پرداخت":"پرداخت به مغازه")+body(`<form data-form="shoppay">
     <div class="note">بدهی فعلی تو به مغازه: <b>${money(Math.max(shopDebt(),0))} تومان</b></div>
     ${moneyField("sp-amt","مبلغ *",x.amount)}
     <div class="f"><span class="lbl">تاریخ</span>${datePick("sp-date",x.date)}</div>
     <div class="f"><label for="sp-note">یادداشت</label><input id="sp-note" value="${esc(x.note)}"></div>
+    ${photoBlock(p)}
     <div class="err" id="f-err"></div><button class="btn wide" type="submit">ثبت پرداخت</button>
     ${p.id?`<button class="btn danger wide" type="button" data-act="del-rec" data-c="shoppay" data-id="${p.id}">${ic("trash")}حذف</button>`:""}</form>`);
 };
@@ -712,7 +750,8 @@ OV.shopPayForm=(p)=>{
 function lastBackup(){try{return localStorage.getItem(LS+"-lastbackup")||""}catch(e){return""}}
 async function doBackup(){
   const name=`daftar-visitor-${TODAY()}.json`;
-  const txt=JSON.stringify({app:"visitor-book",v:1,at:new Date().toISOString(),data:S});
+  let photos={};try{photos=await phAll()}catch(e){}
+  const txt=JSON.stringify({app:"visitor-book",v:2,at:new Date().toISOString(),data:S,photos});
   const file=new File([txt],name,{type:"application/json"});
   let ok=false;
   try{if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:"پشتیبان دفتر ویزیتور"});ok=true}}catch(e){if(e&&e.name==="AbortError")return}
@@ -725,10 +764,19 @@ function doRestore(file){
   fr.onload=()=>{let o;try{o=JSON.parse(fr.result)}catch(e){return infoBox("این فایل، فایل پشتیبان دفتر نیست.")}
     if(!o||o.app!=="visitor-book"||!o.data)return infoBox("این فایل، فایل پشتیبان دفتر نیست.");
     const n=(o.data.customers||[]).length,m=(o.data.sales||[]).length;
-    confirmBox(`پشتیبان ${o.at?jStr(iso(new Date(o.at))):""} با ${faNum(n)} مشتری و ${faNum(m)} فروش.<br>اطلاعات فعلی این گوشی پاک می‌شه و این پشتیبان جاش میاد. مطمئنی؟`,"برگردون",()=>{
-      COLS.forEach(c=>{S[c]=Array.isArray(o.data[c])?o.data[c]:[]});lsSave();renderAll();toast("اطلاعات برگردونده شد")})};
+    confirmBox(`پشتیبان ${o.at?jStr(iso(new Date(o.at))):""} با ${faNum(n)} مشتری و ${faNum(m)} فروش.<br>اطلاعات فعلی این گوشی پاک می‌شه و این پشتیبان جاش میاد. مطمئنی؟`,"برگردون",async()=>{
+      COLS.forEach(c=>{S[c]=Array.isArray(o.data[c])?o.data[c]:[]});lsSave();
+      if(o.photos){try{await phClear();for(const [k,v] of Object.entries(o.photos))await phPut(k,v)}catch(e){toast("بعضی عکس‌ها برنگشتن",true)}}
+      renderAll();toast("اطلاعات برگردونده شد")})};
   fr.readAsText(file);
 }
+document.addEventListener("change",async e=>{
+  if(e.target.id!=="ph-in")return;const o=topOv();if(!o||!o.params.ph)return;const files=[...e.target.files];e.target.value="";if(!files.length)return;
+  toast("در حال آماده کردن عکس…");let bad=0;
+  for(const f of files){try{const d=await compressImg(f);const id="ph"+uid();await phPut(id,d);o.params.ph.ids.push(id);o.params.ph.added.push(id)}catch(err){bad++}}
+  if(document.body.contains(o.el)){$("#phs",o.el).innerHTML=phThumbs(o.params);hydrate(o.el)}
+  toast(bad?"بعضی عکس‌ها ذخیره نشدن؛ شاید جای گوشی پره.":"عکس اضافه شد",!!bad);
+});
 document.addEventListener("change",e=>{if(e.target.id==="restore-file"&&e.target.files[0]){doRestore(e.target.files[0]);e.target.value=""}});
 
 /* ---------- confirm & toast ---------- */
@@ -750,6 +798,9 @@ document.addEventListener("click",async e=>{
   switch(a){
     case"tab":closeTo(0);tab=v;try{history.replaceState(null,"","#"+v)}catch(_){location.hash=v}window.scrollTo(0,0);renderAll();break;
     case"close":closeOv();break;
+    case"ph-add":{const inp=$("#ph-in",o.el);if(inp)inp.click();break}
+    case"ph-view":viewer(id);break;
+    case"ph-rm":{const ph=o.params.ph;ph.ids=ph.ids.filter(x=>x!==id);if(ph.added.includes(id)){ph.added=ph.added.filter(x=>x!==id);phDel(id).catch(()=>{})}else ph.removed.push(id);$("#phs",o.el).innerHTML=phThumbs(o.params);hydrate(o.el);break}
     case"backup":doBackup();break;
     case"restore":$("#restore-file").click();break;
     case"cust":openOv("custView",{id},true);break;
@@ -832,7 +883,7 @@ document.addEventListener("submit",async e=>{
     const cid=val("p-cid");if(!cid)return err.textContent="مشتری رو انتخاب کن.";
     const amount=money0("p-amt",true);if(amount==null)return;if(!(amount>0))return err.textContent="مبلغ باید بیشتر از صفر باشه.";
     const old=o.params.id?S.payments.find(x=>x.id===o.params.id):null;
-    await put("payments",{id:o.params.id||uid(),cid,amount,method:segVal(root,"p-m"),date:readDate(root,"p-date"),note:val("p-note"),created:old?old.created:Date.now()});closeOv();toast("دریافت ثبت شد");return;
+    await put("payments",{photos:o.params.ph.ids.slice(),id:o.params.id||uid(),cid,amount,method:segVal(root,"p-m"),date:readDate(root,"p-date"),note:val("p-note"),created:old?old.created:Date.now()});phCommit(o);closeOv();toast("دریافت ثبت شد");return;
   }
   if(k==="prod"){
     const name=val("k-name");if(!name)return err.textContent="اسم کالا رو بنویس.";
@@ -847,21 +898,26 @@ document.addEventListener("submit",async e=>{
     const cost=parseNum(val("b-cost"));if(!(cost>=0))return err.textContent="قیمت خرید رو با عدد بنویس.";
     const total=Math.round(qty*cost);let paid=total;if(val("b-paid")!==""){paid=parseNum(val("b-paid"));if(isNaN(paid))return err.textContent="مبلغ پرداختی رو با عدد بنویس.";paid=Math.round(paid)}
     const old=o.params.id?S.purchases.find(x=>x.id===o.params.id):null;
-    await put("purchases",{id:o.params.id||uid(),pid,qty,cost,total,paid,date:readDate(root,"b-date"),source:val("b-src"),created:old?old.created:Date.now()});closeOv();toast("خرید ثبت شد");return;
+    await put("purchases",{photos:o.params.ph.ids.slice(),id:o.params.id||uid(),pid,qty,cost,total,paid,date:readDate(root,"b-date"),source:val("b-src"),created:old?old.created:Date.now()});phCommit(o);closeOv();toast("خرید ثبت شد");return;
   }
   if(k==="exp"){
     const amount=money0("e-amt",true);if(amount==null)return;if(!(amount>0))return err.textContent="مبلغ باید بیشتر از صفر باشه.";
     const old=o.params.id?S.expenses.find(x=>x.id===o.params.id):null;
-    await put("expenses",{id:o.params.id||uid(),cat:segVal(root,"e-cat")||"سایر",amount,date:readDate(root,"e-date"),note:val("e-note"),created:old?old.created:Date.now()});closeOv();toast("هزینه ثبت شد");return;
+    await put("expenses",{photos:o.params.ph.ids.slice(),id:o.params.id||uid(),cat:segVal(root,"e-cat")||"سایر",amount,date:readDate(root,"e-date"),note:val("e-note"),created:old?old.created:Date.now()});phCommit(o);closeOv();toast("هزینه ثبت شد");return;
   }
   if(k==="shoppay"){
     const amount=money0("sp-amt",true);if(amount==null)return;if(!(amount>0))return err.textContent="مبلغ باید بیشتر از صفر باشه.";
     const old=o.params.id?S.shoppay.find(x=>x.id===o.params.id):null;
-    await put("shoppay",{id:o.params.id||uid(),amount,date:readDate(root,"sp-date"),note:val("sp-note"),created:old?old.created:Date.now()});closeOv();toast("پرداخت ثبت شد");return;
+    await put("shoppay",{photos:o.params.ph.ids.slice(),id:o.params.id||uid(),amount,date:readDate(root,"sp-date"),note:val("sp-note"),created:old?old.created:Date.now()});phCommit(o);closeOv();toast("پرداخت ثبت شد");return;
   }
   }catch(_){}
 });
 window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(VIEWS[h]&&h!==tab){tab=h;closeTo(0);renderAll()}});
+let lastDay=TODAY();
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&ready){lastDay=TODAY();renderAll()}});
+window.addEventListener("pageshow",()=>{if(ready)renderAll()});
+setInterval(()=>{if(TODAY()!==lastDay){lastDay=TODAY();if(ready)renderAll()}},60000);
+try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 init();
 </script>
 </body></html>
